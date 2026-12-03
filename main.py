@@ -1,7 +1,12 @@
 import os
-import io
+import asyncio
+import threading
+from io import BytesIO
+
+from flask import Flask
 from PIL import Image
-from telegram import Update
+
+from telegram import Update, InputFile
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -12,54 +17,62 @@ from telegram.ext import (
 
 TOKEN = os.getenv("BOT_TOKEN")
 
+# Веб-сервер для Render
+web = Flask(__name__)
 
+@web.route("/")
+def home():
+    return "Dimstickerbot is running!"
+
+def start_web():
+    port = int(os.environ.get("PORT", 10000))
+    web.run(host="0.0.0.0", port=port)
+
+# Команда /start
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "👑 Добро пожаловать в Dimstickerbot PRO!\n\n"
-        "Отправь мне фотографию, и я превращу её в стикер! 🔥"
+        "Привет! 👋 Отправь мне фотографию, и я сделаю из неё стикер для WhatsApp!"
     )
 
+# Обработка фотографий
+async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("⏳ Делаю стикер...")
 
-async def photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    message = await update.message.reply_text("⏳ Создаю стикер...")
+    photo = update.message.photo[-1]
+    file = await photo.get_file()
 
-    try:
-        file = await update.message.photo[-1].get_file()
-        data = await file.download_as_bytearray()
+    image_bytes = BytesIO()
+    await file.download_to_memory(image_bytes)
+    image_bytes.seek(0)
 
-        img = Image.open(io.BytesIO(data)).convert("RGBA")
-        img.thumbnail((512, 512))
+    image = Image.open(image_bytes).convert("RGBA")
+    image.thumbnail((512, 512))
 
-        output = io.BytesIO()
-        img.save(output, format="WEBP")
-        output.seek(0)
+    output = BytesIO()
+    image.save(output, format="WEBP")
+    output.seek(0)
 
-        await update.message.reply_sticker(
-            sticker=output
-        )
-
-        await message.delete()
-
-    except Exception as e:
-        await message.edit_text("Ошибка при создании стикера 😢")
-
+    await update.message.reply_sticker(
+        sticker=InputFile(output, filename="sticker.webp")
+    )
 
 async def main():
     if not TOKEN:
-        raise RuntimeError("BOT_TOKEN не установлен")
+        raise RuntimeError("Не задан BOT_TOKEN в Render Environment!")
 
-    app = Application.builder().token(TOKEN).build()
+    bot = Application.builder().token(TOKEN).build()
 
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(MessageHandler(filters.PHOTO, photo))
+    bot.add_handler(CommandHandler("start", start))
+    bot.add_handler(MessageHandler(filters.PHOTO, photo_handler))
+
+    await bot.initialize()
+    await bot.start()
+    await bot.updater.start_polling()
 
     print("Dimstickerbot запущен!")
-    await app.initialize()
-    await app.start()
-    await app.updater.start_polling()
-    await __import__("asyncio").Event().wait()
 
+    await asyncio.Event().wait()
 
 if __name__ == "__main__":
-    import asyncio
+    threading.Thread(target=start_web, daemon=True).start()
     asyncio.run(main())
